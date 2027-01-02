@@ -25,6 +25,7 @@
 #include "openvino/op/parameter.hpp"
 #include "openvino/op/slice.hpp"
 #include "openvino/pass/manager.hpp"
+#include "openvino/runtime/core.hpp"
 #include "openvino/runtime/internal_properties.hpp"
 #include "openvino/runtime/intel_gpu/properties.hpp"
 #include "openvino/runtime/properties.hpp"
@@ -41,9 +42,8 @@ namespace v0 = ov::op::v0;
 
 namespace {
 
-std::shared_ptr<ov::Model> create_xattention_paged_attention_model() {
+std::shared_ptr<ov::Model> create_xattention_paged_attention_model(int64_t head_size = 64) {
     constexpr int64_t num_heads = 2;
-    constexpr int64_t head_size = 64;
 
     auto query = std::make_shared<v0::Parameter>(element::f16, PartialShape{-1, num_heads * head_size});
     auto key = std::make_shared<v0::Parameter>(element::f16, PartialShape{-1, num_heads * head_size});
@@ -341,6 +341,47 @@ TEST(XAttentionTransformPipelineTest, NormalizesByTokenFp16RtInfoToCompressedCac
     EXPECT_EQ(key_shape[3].get_length(), 68);
     EXPECT_EQ(value_shape[3].get_length(), 68);
 }
+
+// Compiles the synthetic XAttention model on the test GPU. Returns the error text, or an empty string on success.
+static std::string compile_xattention_model(int64_t head_size) {
+    ov::Core core;
+    try {
+        core.compile_model(create_xattention_paged_attention_model(head_size), get_engine_gpu_device_name(), ov::hint::kv_cache_precision(ov::element::u8));
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    return {};
+}
+
+static constexpr auto xattention_unsupported_msg = "XAttention is not supported by your current GPU architecture or IGC version";
+
+struct XAttentionHeadSizeParams {
+    int64_t head_size;
+    bool supported;
+};
+
+class XAttentionHeadSizeTest : public testing::TestWithParam<XAttentionHeadSizeParams> {};
+
+TEST_P(XAttentionHeadSizeTest, CompileModel) {
+    const auto [head_size, supported] = GetParam();
+    const auto error = compile_xattention_model(head_size);
+    if (error.find(xattention_unsupported_msg) != std::string::npos) {
+        GTEST_SKIP() << error;
+    }
+    if (supported) {
+        EXPECT_TRUE(error.empty()) << error;
+    } else {
+        // The limit has to be reported when the op is lowered, not as an opaque CL_BUILD_PROGRAM_FAILURE of the CM kernels.
+        EXPECT_NE(error.find("XAttention supports head_size"), std::string::npos) << error;
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(smoke_XAttentionHeadSize,
+                         XAttentionHeadSizeTest,
+                         testing::Values(XAttentionHeadSizeParams{96, true},    // a multiple of 32 that is not a multiple of 64
+                                         XAttentionHeadSizeParams{256, true},   // the maximum
+                                         XAttentionHeadSizeParams{80, false},   // not a multiple of 32
+                                         XAttentionHeadSizeParams{512, false}));  // above the maximum
 
 static std::optional<ov::Shape> infer_reshape(const ov::Shape& data_shape, const std::vector<int64_t>& target, bool special_zero) {
     try {

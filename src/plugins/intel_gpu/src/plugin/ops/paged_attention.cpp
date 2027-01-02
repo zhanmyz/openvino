@@ -103,6 +103,26 @@ static void CreatePagedAttentionExtensionOp(ProgramBuilder& p, const std::shared
     if (xattention_threshold_input && xattention_threshold_input->get_output_partial_shape(0).is_dynamic()) {
         prim.has_xattention = true;
     }
+    if (prim.has_xattention) {
+        // The CM kernels of XAttention do not compile for other head sizes: the failure would come much later as a kernel build error.
+        const auto alignment = static_cast<int64_t>(cldnn::paged_attention::head_size_alignment_xattn);
+        const auto max_head_size = static_cast<int64_t>(cldnn::paged_attention::max_head_size_xattn);
+        const auto is_supported = [&](int64_t head_size) {
+            return head_size % alignment == 0 && head_size <= max_head_size;
+        };
+        OPENVINO_ASSERT(is_supported(k_head_size) && is_supported(v_head_size),
+                        "[GPU] XAttention supports head_size that is a multiple of ",
+                        alignment,
+                        " and not greater than ",
+                        max_head_size,
+                        ", but ",
+                        op->get_friendly_name(),
+                        " has k_head_size=",
+                        k_head_size,
+                        " and v_head_size=",
+                        v_head_size,
+                        ". Please disable XAttention for this model by following the GenAI guide.");
+    }
 
     const size_t adaptive_rkv_evictable_sizes_idx = cldnn::paged_attention::PagedAttentionInputIdx::ADAPTIVE_RKV_EVICTABLE_SIZES;
     auto adaptive_rkv_evictable_sizes_input = ov::as_type_ptr<ov::op::v0::Parameter>(op->get_input_node_shared_ptr(adaptive_rkv_evictable_sizes_idx));

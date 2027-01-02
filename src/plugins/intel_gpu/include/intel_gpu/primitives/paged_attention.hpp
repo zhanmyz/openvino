@@ -47,6 +47,10 @@ struct paged_attention : public primitive_base<paged_attention> {
 
     static constexpr size_t block_size = 16;
     static constexpr size_t block_size_xattn = 256;
+    // The CM kernels of XAttention PA are instantiated for head sizes that are a multiple of head_size_alignment_xattn
+    // (the xattn_gemm_qk kernel unrolls the head by 32 or 64) and up to max_head_size_xattn.
+    static constexpr size_t head_size_alignment_xattn = 32;
+    static constexpr size_t max_head_size_xattn = 256;
 
     static size_t get_block_size(bool has_xattention) {
         return has_xattention ? block_size_xattn : block_size;
